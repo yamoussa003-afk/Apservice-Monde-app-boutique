@@ -185,6 +185,12 @@ label{display:flex;flex-direction:column;gap:5px;font-size:12.5px;color:var(--te
   .session-card{flex-direction:column;align-items:stretch}
 }
 @media(max-width:360px){.grid{grid-template-columns:1fr}}
+
+.hero-accueil{grid-template-columns:1fr 520px}
+.hero-visual{position:relative}
+.hero-art svg{width:100%;height:auto;display:block;filter:drop-shadow(0 16px 30px rgba(0,0,0,.35))}
+.hero-photo{width:100%;aspect-ratio:3/2;object-fit:cover;object-position:60% 50%;border-radius:18px;border:3px solid var(--miel);box-shadow:0 16px 40px rgba(0,0,0,.4)}
+@media(max-width:900px){.hero-accueil{grid-template-columns:1fr}.hero-visual{max-width:340px;margin:0 auto}}
 </style>
 </head>
 <body>
@@ -272,6 +278,46 @@ async function handleAuthChange(){
   if(session) await loadMesDonnees();
   render();
 }
+
+const HERO_ART = `
+<svg viewBox="0 0 440 440" role="img" aria-label="Apiculteur qui présente un cadre de miel, entouré d'abeilles" xmlns="http://www.w3.org/2000/svg">
+<defs>
+ <radialGradient id="glow" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#F0B13C" stop-opacity=".55"/><stop offset="1" stop-color="#F0B13C" stop-opacity="0"/></radialGradient>
+ <linearGradient id="hon" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFD470"/><stop offset="1" stop-color="#E8941A"/></linearGradient>
+ <pattern id="hx" width="26" height="30" patternUnits="userSpaceOnUse"><path d="M13 2l11 6v13l-11 6-11-6V8z" fill="none" stroke="#B4701A" stroke-width="1.6" opacity=".75"/></pattern>
+ <g id="bee"><ellipse cx="0" cy="0" rx="9" ry="6" fill="#F0B13C"/><path d="M-2-6v12M3-5.5v11" stroke="#241C0A" stroke-width="2.4"/><circle cx="8" cy="-1" r="3.4" fill="#241C0A"/>
+  <ellipse cx="-1" cy="-7" rx="5" ry="3.5" fill="#fff" opacity=".8"><animate attributeName="ry" values="3.5;7;3.5" dur=".18s" repeatCount="indefinite"/></ellipse></g>
+</defs>
+<circle cx="220" cy="225" r="205" fill="url(#glow)"/>
+<path d="M60 90l14 8v16l-14 8-14-8V98z M370 70l12 7v14l-12 7-12-7V77z M390 250l16 9v18l-16 9-16-9v-18z M40 300l12 7v14l-12 7-12-7v-14z" fill="none" stroke="#F0B13C" stroke-width="2" opacity=".5"/>
+<g>
+ <animateTransform attributeName="transform" type="translate" values="0 0;0 -5;0 0" dur="3.5s" repeatCount="indefinite"/>
+ <path d="M105 440C105 330 145 268 220 268s115 62 115 172z" fill="#F4EFE1"/>
+ <path d="M205 268l15 26 15-26" fill="#E3DAC0"/>
+ <rect x="195" y="225" width="50" height="46" rx="10" fill="#6B3E22"/>
+ <circle cx="220" cy="188" r="44" fill="#7A4A2B"/>
+ <circle cx="205" cy="184" r="4" fill="#1B1206"/><circle cx="235" cy="184" r="4" fill="#1B1206"/>
+ <circle cx="206.5" cy="182.5" r="1.3" fill="#fff"/><circle cx="236.5" cy="182.5" r="1.3" fill="#fff"/>
+ <path d="M200 205q20 20 40 0" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+ <path d="M200 205q20 20 40 0z" fill="#fff"/>
+ <path d="M132 166L112 272h216L308 166z" fill="#fff" fill-opacity=".16" stroke="#fff" stroke-opacity=".45" stroke-width="1.5"/>
+ <path d="M140 190h160M135 215h170M128 240h184M122 262h196" stroke="#fff" stroke-opacity=".12"/>
+ <ellipse cx="220" cy="164" rx="92" ry="17" fill="#E9DFC0"/>
+ <path d="M162 164c0-58 116-58 116 0z" fill="#F4EBCC"/>
+ <path d="M164 156q56 12 112 0" fill="none" stroke="#D2C393" stroke-width="3"/>
+ <path d="M140 300l22 48M300 300l-22 48" stroke="#F4EFE1" stroke-width="34" stroke-linecap="round"/>
+ <rect x="142" y="296" width="156" height="104" rx="7" fill="#8F5E10"/>
+ <rect x="152" y="306" width="136" height="84" rx="3" fill="url(#hon)"/>
+ <rect x="152" y="306" width="136" height="84" rx="3" fill="url(#hx)"/>
+ <path d="M190 390v22q0 8 6 8t6-8v-22zM230 390v34q0 9 7 9t7-9v-34zM262 390v16q0 7 5 7t5-7v-16z" fill="#F0A92A"/>
+ <circle cx="196" cy="412" r="4.5" fill="#F0A92A"><animate attributeName="cy" values="420;438;438" dur="2.2s" repeatCount="indefinite"/><animate attributeName="opacity" values="1;1;0" dur="2.2s" repeatCount="indefinite"/></circle>
+ <circle cx="237" cy="426" r="5" fill="#F0A92A"><animate attributeName="cy" values="432;442;442" dur="2.9s" begin=".8s" repeatCount="indefinite"/><animate attributeName="opacity" values="1;1;0" dur="2.9s" begin=".8s" repeatCount="indefinite"/></circle>
+ <circle cx="158" cy="352" r="17" fill="#C99A4B"/><circle cx="282" cy="352" r="17" fill="#C99A4B"/>
+</g>
+<g><use href="#bee"><animateMotion dur="9s" repeatCount="indefinite" path="M60 200C120 90 200 80 260 120S380 60 400 150S300 230 220 90S90 260 60 200"/></use></g>
+<g transform="scale(.8)"><use href="#bee"><animateMotion dur="7s" repeatCount="indefinite" path="M420 330C380 280 330 250 420 210S520 330 470 380S430 300 420 330"/></use></g>
+<g><use href="#bee"><animateMotion dur="11s" repeatCount="indefinite" path="M360 380C320 300 380 220 330 160S130 330 60 380S300 440 360 380"/></use></g>
+</svg>`;
 
 let loginMode = 'signin';
 let filtreCat = 'tous';
@@ -375,7 +421,7 @@ function carteProduit(a){
 function renderAccueil(){
   const vedettes = state.articles.slice(0,4);
   return `
-  <div class="hero"><div class="wrap hero-grid hero-simple">
+  <div class="hero"><div class="wrap hero-grid hero-accueil">
     <div class="hero-text">
       <p class="kicker">Miel · Formations · Équipement</p>
       <h1 class="hero-title">Du rucher à votre table. <span>Naturellement.</span></h1>
@@ -385,6 +431,7 @@ function renderAccueil(){
         <button class="btn btn-contour btn-lg" data-tab="formations">Voir les formations</button>
       </div>
     </div>
+    <div class="hero-visual"><img class="hero-photo" src="accueil.jpg" alt="Apiculteur manipulant du miel" onerror="this.style.display='none';this.nextElementSibling.style.display='block'"><div class="hero-art" style="display:none">${HERO_ART}</div></div>
   </div></div>
   <div class="wrap">
     <div class="cards-row">
