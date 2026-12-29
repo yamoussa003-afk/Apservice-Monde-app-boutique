@@ -210,7 +210,7 @@ const FEDAPAY_KEY = ''; // à renseigner plus tard pour activer le paiement en l
 
 let state = {
   articles:[], formations:[], sessions_formation:[], mesCommandes:[], mesLignes:[], mesInscriptions:[],
-  monPartenaire:null, mesRuches:[],
+  monPartenaire:null, mesRuches:[], mesVideos:{},
   supabaseUrl: SUPABASE_URL,
   supabaseKey: SUPABASE_KEY,
   fedapayKey: FEDAPAY_KEY
@@ -221,6 +221,7 @@ function nowISO(){ return new Date().toISOString(); }
 function fmt(n){ return (Number(n)||0).toLocaleString('fr-FR',{maximumFractionDigits:2})+' F'; }
 function localDateStr(d){ const dt=new Date(d); return dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0'); }
 function articleObj(id){ return state.articles.find(a=>a.id===id); }
+function videoUrlFor(id){ return (state.mesVideos||{})[id] || ''; }
 function formationObj(id){ return state.formations.find(f=>f.id===id); }
 function saveCart(){ sessionStorage.setItem('apiservice_cart', JSON.stringify(cart)); }
 function cartCount(){ return Object.values(cart).reduce((s,q)=>s+q,0); }
@@ -234,9 +235,9 @@ function initSupabase(){
 }
 async function loadCatalogue(){
   if(!sb) return;
-  const {data:arts} = await sb.from('articles').select('*').neq('categorie','MP').order('nom');
+  const {data:arts} = await sb.from('articles').select('id,nom,prix_unitaire,categorie,unite').neq('categorie','MP').order('nom');
   if(arts) state.articles = arts;
-  const {data:forms} = await sb.from('formations').select('*').order('titre');
+  const {data:forms} = await sb.from('formations').select('id,titre,type,description,duree,prix,created_at').order('titre');
   if(forms) state.formations = forms;
   const {data:sess} = await sb.from('sessions_formation').select('*').order('date_debut');
   if(sess){
@@ -256,6 +257,10 @@ async function loadMesDonnees(){
   if(lignes) state.mesLignes = lignes;
   const {data:insc} = await sb.from('inscriptions').select('*').eq('client_id', session.user.id).order('created_at',{ascending:false});
   if(insc) state.mesInscriptions = insc;
+  // Liens vidéo : le serveur ne les renvoie qu'aux clients dont l'inscription est payée.
+  state.mesVideos = {};
+  const {data:vids} = await sb.from('formation_videos').select('formation_id,video_url');
+  if(vids) vids.forEach(v=>{ state.mesVideos[v.formation_id] = v.video_url; });
   const {data:partenaire} = await sb.from('partenaires').select('*').eq('user_id', session.user.id).maybeSingle();
   state.monPartenaire = partenaire || null;
   if(state.monPartenaire){
@@ -270,6 +275,7 @@ async function handleAuthChange(){
   session = s;
   sb.auth.onAuthStateChange(async (event, s2)=>{
     session = s2;
+    if(!session) state.mesVideos = {};
     await loadCatalogue();
     if(session) await loadMesDonnees();
     render();
@@ -478,7 +484,7 @@ function renderFormations(){
           <p class="muted">${esc(f.description||'')}</p>
           <p class="muted">Durée : ${esc(f.duree||'—')} · Prix : <strong>${fmt(f.prix)}</strong></p>
           ${dejaPayee
-            ? `<a class="btn btn-primary" href="${safeUrl(f.video_url)}" target="_blank" rel="noopener">▶ Regarder la vidéo</a>`
+            ? `<a class="btn btn-primary" href="${safeUrl(videoUrlFor(f.id))}" target="_blank" rel="noopener">▶ Regarder la vidéo</a>`
             : monInscription
               ? `<p class="pill pill-warn">Paiement en attente — vous serez contacté, ou repassez dans Mon compte une fois réglé.</p>`
               : `<button class="btn btn-primary" data-buy-video="${esc(f.id)}">Acheter l'accès</button>`
@@ -584,7 +590,7 @@ function renderCompte(){
       const s = i.session_id ? state.sessions_formation.find(x=>x.id===i.session_id) : null;
       const f = s ? formationObj(s.formation_id) : (i.formation_id ? formationObj(i.formation_id) : null);
       const peutRegarder = !s && f && f.type==='video' && i.statut_paiement==='payé';
-      return `<tr><td>${f?esc(f.titre):'—'}${!s&&f?' (vidéo)':''}</td><td>${fmt(i.montant)}</td><td><span class="pill ${pillStatut(i.statut_paiement)}">${esc(statutLabel(i.statut_paiement))}</span></td><td>${peutRegarder?`<a class="btn btn-sm btn-primary" href="${safeUrl(f.video_url)}" target="_blank" rel="noopener">▶ Regarder</a>`:''}</td></tr>`;
+      return `<tr><td>${f?esc(f.titre):'—'}${!s&&f?' (vidéo)':''}</td><td>${fmt(i.montant)}</td><td><span class="pill ${pillStatut(i.statut_paiement)}">${esc(statutLabel(i.statut_paiement))}</span></td><td>${peutRegarder?`<a class="btn btn-sm btn-primary" href="${safeUrl(videoUrlFor(f.id))}" target="_blank" rel="noopener">▶ Regarder</a>`:''}</td></tr>`;
     }).join('') || '<tr><td colspan="4" class="muted">Aucune inscription.</td></tr>'}
     </table>
   </div>
