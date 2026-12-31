@@ -1,32 +1,34 @@
-const CACHE_NAME = 'apiservice-boutique-v3';
-const APP_SHELL = ['./index.html', './manifest.json', './icon-192.png', './icon-512.png'];
+/* APISERVICE BOUTIQUE - fonctionnement hors connexion
+   Garde l'application en mémoire du téléphone pour qu'elle s'ouvre sans réseau. */
+const CACHE = 'apiservice-boutique-v2';
+const BASE = self.registration.scope;
+const COQUILLE = ['./', './index.html', './manifest.json', './icon-192.png'];
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)));
-  self.skipWaiting();
+self.addEventListener('install', e => {
+  e.waitUntil(caches.open(CACHE).then(c => Promise.all(COQUILLE.map(u => c.add(u).catch(() => {})))).then(() => self.skipWaiting()));
 });
-
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
-  );
-  self.clients.claim();
+self.addEventListener('activate', e => {
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
-
-// Stratégie "réseau d'abord" : on tente toujours de récupérer la dernière version en ligne.
-// Le cache ne sert que si le téléphone est hors-ligne — ainsi, chaque mise à jour de
-// l'application est visible immédiatement, sans jamais rester bloqué sur une ancienne version.
-self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin) return;
-  event.respondWith(
-    fetch(event.request)
-      .then((response) => {
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-        return response;
-      })
-      .catch(() => caches.match(event.request))
-  );
+self.addEventListener('fetch', e => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  // Jamais en mémoire : base de données, stockage, anti-robot, paiement, cartes
+  if (/supabase\.co$/.test(url.hostname) || /hcaptcha\.com$/.test(url.hostname) || /fedapay\.com$/.test(url.hostname) || /tile\.openstreetmap\.org$/.test(url.hostname)) return;
+  // Pages : réseau d'abord (version à jour), sinon la copie gardée
+  if (req.mode === 'navigate') {
+    e.respondWith(fetch(req).then(r => { const cp = r.clone(); caches.open(CACHE).then(c => c.put('./index.html', cp)); return r; })
+      .catch(() => caches.match('./index.html').then(r => r || caches.match(BASE))));
+    return;
+  }
+  // Fichiers de l'application et bibliothèques : copie gardée tout de suite, mise à jour en arrière-plan
+  const memeSite = url.origin === location.origin;
+  const cdn = /cdn\.jsdelivr\.net$/.test(url.hostname) || /unpkg\.com$/.test(url.hostname);
+  if (memeSite || cdn) {
+    e.respondWith(caches.open(CACHE).then(c => c.match(req).then(hit => {
+      const reseau = fetch(req).then(r => { if (r && (r.ok || r.type === 'opaque')) c.put(req, r.clone()); return r; }).catch(() => hit);
+      return hit || reseau;
+    })));
+  }
 });
-
