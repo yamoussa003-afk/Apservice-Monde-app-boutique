@@ -537,7 +537,8 @@ async function enregistrerRuche(form){
   if(tous.some(r=>String(r.nom).trim().toLowerCase()===nom.toLowerCase()) &&
      !confirm('Une ruche porte déjà le nom « '+nom+' ».\n\nEnregistrer quand même ?')) return;
   if(!aGps && !confirm("Aucune position GPS n'a été prise.\n\nEnregistrer la ruche sans position ?")) return;
-  if(aGps){
+  if(aGps && prec!==null && prec>25 && !confirm('Précision faible : ± '+Math.round(prec)+' m.\n\nCette position ne permet pas de distinguer deux ruches voisines. Un téléphone, à l\'extérieur, donne ± 3 à 10 m.\n\nEnregistrer quand même ?')) return;
+  if(aGps && !(prec!==null && prec>25)){
     const voisines = ruchesProches({id:'_nouvelle', latitude:lat, longitude:lon}, tous);
     if(voisines.length){
       const lignes = voisines.slice(0,4).map(v=>'• '+v.r.nom+' : à '+v.d.toFixed(1)+' m').join('\n');
@@ -570,7 +571,8 @@ function bindTerrain(){
       const q = libelleQualite(r.acc);
       info.innerHTML = '<span class="pill pill-'+q.c+'">'+q.t+'</span> ± '+r.acc.toFixed(1)+' m — '+r.lat.toFixed(6)+', '+r.lon.toFixed(6);
       const voisines = ruchesProches({id:'_n', latitude:r.lat, longitude:r.lon}, toutesMesRuches());
-      if(voisines.length) info.innerHTML += '<br><span class="pill pill-warn">Proche de '+esc(voisines[0].r.nom)+' ('+voisines[0].d.toFixed(1)+' m)</span>';
+      if(r.acc > 25) info.innerHTML += '<br><span class="muted">Position approximative (Wi-Fi ou réseau, pas GPS). Sur ordinateur c\'est normal : utilisez un téléphone, à l\'extérieur, pour une position précise.</span>';
+      else if(voisines.length) info.innerHTML += '<br><span class="pill pill-warn">Proche de '+esc(voisines[0].r.nom)+' ('+voisines[0].d.toFixed(1)+' m)</span>';
     }catch(e){ info.textContent = e.message || String(e); }
     btn.disabled = false; btn.textContent = 'Refaire la mesure';
   };
