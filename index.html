@@ -224,6 +224,10 @@ header.topbar nav button.active{color:var(--brun);border-bottom-color:var(--miel
 .modal-overlay{background:rgba(59,42,6,.5)}
 .jar-logo{width:34px;height:40px;object-fit:contain;flex:0 0 auto;display:block}
 .hero-jar{display:block;width:100%;max-width:310px;height:auto;margin:0 auto;filter:drop-shadow(0 16px 26px rgba(138,90,14,.4))}
+
+.ruche-thumb{width:52px;height:52px;object-fit:cover;border-radius:8px;border:1px solid var(--border);cursor:pointer;display:block}
+.gps-box{background:var(--miel-clair,#FFF1C7);border-radius:10px;padding:12px;margin-bottom:12px}
+.gps-box .btn{width:100%}
 </style>
 </head>
 <body>
@@ -251,7 +255,7 @@ const FEDAPAY_KEY = ''; // à renseigner plus tard pour activer le paiement en l
 
 let state = {
   articles:[], formations:[], sessions_formation:[], mesCommandes:[], mesLignes:[], mesInscriptions:[],
-  monPartenaire:null, mesRuches:[], mesVideos:{},
+  monPartenaire:null, mesRuches:[], fileRuches:[], mesVideos:{},
   supabaseUrl: SUPABASE_URL,
   supabaseKey: SUPABASE_KEY,
   fedapayKey: FEDAPAY_KEY
@@ -302,28 +306,309 @@ async function loadMesDonnees(){
   state.mesVideos = {};
   const {data:vids} = await sb.from('formation_videos').select('formation_id,video_url');
   if(vids) vids.forEach(v=>{ state.mesVideos[v.formation_id] = v.video_url; });
-  const {data:partenaire} = await sb.from('partenaires').select('*').eq('user_id', session.user.id).maybeSingle();
+  const {data:partenaire, error:errPart} = await sb.from('partenaires').select('*').eq('user_id', session.user.id).maybeSingle();
+  if(errPart){ const c = lireCacheTerrain(); if(c){ state.monPartenaire = c.partenaire; state.mesRuches = c.ruches; } return; }
   state.monPartenaire = partenaire || null;
   if(state.monPartenaire){
-    const {data:ruches} = await sb.from('ruches').select('*').eq('partenaire_id', state.monPartenaire.id);
-    if(ruches) state.mesRuches = ruches;
+    const {data:ruches, error:errR} = await sb.from('ruches').select('*').eq('partenaire_id', state.monPartenaire.id);
+    if(!errR && ruches){ state.mesRuches = ruches; ecrireCacheTerrain(); }
+    else { const c = lireCacheTerrain(); if(c) state.mesRuches = c.ruches; }
   } else { state.mesRuches = []; }
+}
+
+/* ===== Terrain : outils communs (GPS précis, photo, distances) ===== */
+const RUCHE_BUCKET = 'ruches-photos';
+const RUCHE_PROCHE_M = 15;   // en dessous de cette distance, deux ruches sont signalées comme « proches »
+function distM(lat1, lon1, lat2, lon2){
+  const R = 6371000, t = Math.PI/180, dl = (lat2-lat1)*t, dn = (lon2-lon1)*t;
+  const x = Math.sin(dl/2)**2 + Math.cos(lat1*t)*Math.cos(lat2*t)*Math.sin(dn/2)**2;
+  return 2*R*Math.asin(Math.sqrt(x));
+}
+function aPosition(o){ return o && o.latitude!==null && o.latitude!==undefined && o.latitude!=='' && o.longitude!==null && o.longitude!==undefined && o.longitude!=='' && isFinite(+o.latitude) && isFinite(+o.longitude); }
+function ruchesProches(r, liste){
+  if(!aPosition(r)) return [];
+  return liste.filter(o=>o.id!==r.id && aPosition(o))
+    .map(o=>({r:o, d:distM(+r.latitude,+r.longitude,+o.latitude,+o.longitude)}))
+    .filter(x=>x.d<RUCHE_PROCHE_M).sort((a,b)=>a.d-b.d);
+}
+/* Mesure le GPS pendant quelques secondes et fait la moyenne pondérée des mesures :
+   les mesures les plus précises comptent davantage. Arrêt dès que la précision est bonne. */
+function captureGps(onProgress, opts){
+  opts = opts || {};
+  const maxMs = opts.maxMs || 25000, goodAcc = opts.goodAcc || 4, minN = opts.minN || 6, minMs = opts.minMs===undefined ? 6000 : opts.minMs;
+  return new Promise((resolve, reject)=>{
+    if(!navigator.geolocation){ reject(new Error('Géolocalisation non disponible sur cet appareil.')); return; }
+    const pts = []; const t0 = Date.now(); let wid = null, done = false, timer = null;
+    const best = ()=>pts.reduce((m,p)=>Math.min(m,p.acc), Infinity);
+    function estimate(){
+      const b = best(); const keep = pts.filter(p=>p.acc <= Math.max(b*2, b+5));
+      let sw = 0, la = 0, lo = 0;
+      keep.forEach(p=>{ const w = 1/(p.acc*p.acc); sw += w; la += w*p.lat; lo += w*p.lon; });
+      return {lat: la/sw, lon: lo/sw, acc: Math.max(b, 1/Math.sqrt(sw)), n: keep.length, total: pts.length};
+    }
+    function finish(){
+      if(done) return; done = true;
+      try{ navigator.geolocation.clearWatch(wid); }catch(e){}
+      clearTimeout(timer);
+      if(!pts.length){ reject(new Error('Aucune position reçue. Placez-vous à découvert et réessayez.')); return; }
+      resolve(estimate());
+    }
+    wid = navigator.geolocation.watchPosition(pos=>{
+      pts.push({lat:pos.coords.latitude, lon:pos.coords.longitude, acc:Math.max(pos.coords.accuracy||999, 1)});
+      if(onProgress) onProgress(estimate(), Date.now()-t0, maxMs);
+      if(pts.length >= minN && best() <= goodAcc && Date.now()-t0 >= minMs) finish();
+    }, err=>{
+      if(pts.length || done) return;
+      done = true; try{ navigator.geolocation.clearWatch(wid); }catch(e){} clearTimeout(timer);
+      reject(new Error(err.code===1 ? "Localisation refusée. Autorisez-la dans les réglages du navigateur pour ce site." : "Impossible d'obtenir la position : "+err.message));
+    }, {enableHighAccuracy:true, maximumAge:0, timeout:30000});
+    timer = setTimeout(finish, maxMs);
+  });
+}
+function libelleQualite(acc){
+  if(acc <= 5)  return {t:'Très bonne', c:'ok'};
+  if(acc <= 12) return {t:'Correcte', c:'warn'};
+  return {t:'Faible — sortez à découvert et refaites la mesure', c:'danger'};
+}
+/* Réduit la photo (max 1280 px, JPEG) : légère à stocker et à envoyer avec peu de réseau. */
+function compresserPhoto(file, maxSide, q){
+  maxSide = maxSide || 1280; q = q || 0.72;
+  return new Promise((resolve, reject)=>{
+    const url = URL.createObjectURL(file); const img = new Image();
+    img.onload = ()=>{
+      const k = Math.min(1, maxSide/Math.max(img.width, img.height)); const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.width*k)); c.height = Math.max(1, Math.round(img.height*k));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      c.toBlob(b=>b ? resolve(b) : reject(new Error('Photo illisible')), 'image/jpeg', q);
+    };
+    img.onerror = ()=>{ URL.revokeObjectURL(url); reject(new Error('Photo illisible')); };
+    img.src = url;
+  });
+}
+/* Affiche les photos stockées (dossier privé) via des liens temporaires. */
+async function hydraterPhotos(){
+  if(typeof sb==='undefined' || !sb || !navigator.onLine) return;
+  const els = [...document.querySelectorAll('img[data-photo-path]')]; if(!els.length) return;
+  const paths = [...new Set(els.map(e=>e.dataset.photoPath))];
+  try{
+    const {data} = await sb.storage.from(RUCHE_BUCKET).createSignedUrls(paths, 3600);
+    if(!data) return; const m = {};
+    data.forEach(d=>{ if(d.signedUrl) m[d.path] = d.signedUrl; });
+    els.forEach(e=>{ if(m[e.dataset.photoPath]){ e.src = m[e.dataset.photoPath]; e.style.visibility = 'visible'; } });
+  }catch(e){}
+}
+
+/* ===== Terrain (boutique) : file d'attente hors connexion + envoi automatique ===== */
+function idbTerrain(){
+  return new Promise((res, rej)=>{
+    if(!window.indexedDB){ rej(new Error('Stockage hors connexion indisponible sur ce navigateur.')); return; }
+    const r = indexedDB.open('apiservice-terrain', 1);
+    r.onupgradeneeded = ()=>{ r.result.createObjectStore('ruches_file', {keyPath:'id'}); };
+    r.onsuccess = ()=>res(r.result); r.onerror = ()=>rej(r.error);
+  });
+}
+async function fileOp(mode, fn){
+  const db = await idbTerrain();
+  return new Promise((res, rej)=>{
+    const tx = db.transaction('ruches_file', mode); let rq;
+    try{ rq = fn(tx.objectStore('ruches_file')); }catch(e){ db.close(); rej(e); return; }
+    tx.oncomplete = ()=>{ db.close(); res(rq ? rq.result : undefined); };
+    tx.onerror = tx.onabort = ()=>{ db.close(); rej(tx.error || new Error('Écriture impossible')); };
+  });
+}
+const fileAll = ()=>fileOp('readonly', st=>st.getAll());
+const filePut = rec=>fileOp('readwrite', st=>st.put(rec));
+const fileDel = id=>fileOp('readwrite', st=>st.delete(id));
+async function chargerFile(){
+  try{ state.fileRuches = await fileAll(); }catch(e){ state.fileRuches = []; }
+  if(typeof currentTab!=='undefined' && currentTab==='ruches') majStatutTerrain();
+}
+
+/* Copie locale pour pouvoir consulter ses ruches sans réseau */
+function ecrireCacheTerrain(){
+  try{
+    if(!session || !state.monPartenaire) return;
+    localStorage.setItem('apiservice_terrain', JSON.stringify({uid:session.user.id, partenaire:state.monPartenaire, ruches:state.mesRuches}));
+  }catch(e){}
+}
+function lireCacheTerrain(){
+  try{
+    const c = JSON.parse(localStorage.getItem('apiservice_terrain')||'null');
+    return (c && session && c.uid===session.user.id) ? c : null;
+  }catch(e){ return null; }
+}
+/* Hors connexion, un jeton expiré fait croire à une déconnexion : on relit l'utilisateur mémorisé. */
+function sessionMemorisee(){
+  try{
+    for(let i=0;i<localStorage.length;i++){
+      const k = localStorage.key(i);
+      if(/^sb-.*-auth-token$/.test(k)){
+        const o = JSON.parse(localStorage.getItem(k)||'null');
+        if(o && o.user && o.user.id) return {user:o.user, horsLigne:true};
+      }
+    }
+  }catch(e){}
+  return null;
+}
+
+/* ----- Envoi des ruches en attente ----- */
+let syncEnCours = false;
+async function syncRuches(){
+  if(syncEnCours || !sb || !session || !navigator.onLine) return;
+  let items = [];
+  try{ items = await fileAll(); }catch(e){ return; }
+  if(!items.length) return;
+  syncEnCours = true; window.__syncErr = '';
+  let ok = 0;
+  try{
+    const {data:{session:s}} = await sb.auth.getSession();
+    if(!s){ window.__syncErr = "Connexion à renouveler : le réseau est trop faible ou la session a expiré."; return; }
+    if(session.horsLigne){ session = s; }
+    for(const it of items){
+      let photo_path = it.photo_path || null;
+      if(it.photo && !photo_path){
+        const path = it.partenaire_id+'/'+it.id+'.jpg';
+        const up = await sb.storage.from(RUCHE_BUCKET).upload(path, it.photo, {contentType:'image/jpeg', upsert:false});
+        if(up.error && !/exist|duplicate/i.test(up.error.message||'')){ window.__syncErr = /fetch|network/i.test(up.error.message||'') ? 'Réseau trop faible : nouvel essai automatique.' : 'Photo non envoyée : '+up.error.message; continue; }
+        photo_path = path;
+      }
+      const row = {id:it.id, partenaire_id:it.partenaire_id, nom:it.nom, latitude:it.latitude, longitude:it.longitude,
+        precision_m:it.precision_m, notes:it.notes||'', capture_at:it.capture_at, created_at:it.capture_at, photo_path};
+      const ins = await sb.from('ruches').insert(row);
+      if(ins.error && ins.error.code!=='23505'){ window.__syncErr = /fetch|network/i.test(ins.error.message||'') ? 'Réseau trop faible : nouvel essai automatique.' : 'Ruche non envoyée : '+ins.error.message; continue; }
+      await fileDel(it.id); ok++;
+    }
+  }catch(e){
+    window.__syncErr = 'Envoi interrompu (réseau) : il reprendra tout seul.';
+  }finally{
+    syncEnCours = false;
+  }
+  if(ok){
+    await loadMesDonnees(); toast(ok+' ruche(s) envoyée(s)');
+  }
+  await chargerFile();
+  if(currentTab==='ruches') render();
+}
+window.addEventListener('online', async ()=>{
+  try{ const {data:{session:s}} = await sb.auth.getSession(); if(s) session = s; }catch(e){}
+  majStatutTerrain(); syncRuches();
+});
+window.addEventListener('offline', ()=>majStatutTerrain());
+setInterval(()=>{ if(navigator.onLine && session && (state.fileRuches||[]).length) syncRuches(); }, 45000);
+
+/* ----- Affichage ----- */
+const _vignettes = {};
+function vignetteQueue(it){
+  if(!it.photo) return '';
+  if(!_vignettes[it.id]) _vignettes[it.id] = URL.createObjectURL(it.photo);
+  return `<img src="${_vignettes[it.id]}" alt="" class="ruche-thumb">`;
+}
+function vignetteSynchro(r){
+  if(!r.photo_path) return '<span class="muted">—</span>';
+  return `<img data-photo-path="${esc(r.photo_path)}" alt="Photo" class="ruche-thumb" style="visibility:hidden" onclick="if(this.src)window.open(this.src,'_blank')">`;
+}
+function statutTerrainHtml(){
+  const n = (state.fileRuches||[]).length, on = navigator.onLine;
+  return `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+    <span class="pill ${on?'pill-ok':'pill-warn'}">${on?'En ligne':'Hors connexion'}</span>
+    ${n ? `<span class="pill pill-warn">${n} ruche(s) en attente d'envoi</span> <button type="button" class="btn btn-sm" id="btn-sync">Envoyer maintenant</button>`
+        : '<span class="muted">Tout est envoyé.</span>'}
+    ${window.__syncErr ? `<span class="muted" style="color:var(--danger)">${esc(window.__syncErr)}</span>` : ''}
+  </div>`;
+}
+function majStatutTerrain(){
+  const el = document.getElementById('terrain-statut'); if(!el) return;
+  el.innerHTML = statutTerrainHtml();
+  const b = document.getElementById('btn-sync'); if(b) b.onclick = ()=>{ if(!navigator.onLine){ toast('Pas de réseau pour le moment'); return; } syncRuches(); };
+}
+function toutesMesRuches(){
+  const file = (state.fileRuches||[]).map(x=>({...x, _attente:true}));
+  return file.concat(state.mesRuches.filter(r=>!file.some(f=>f.id===r.id)));
+}
+
+/* ----- Saisie d'une ruche ----- */
+async function enregistrerRuche(form){
+  const f = new FormData(form);
+  const nom = String(f.get('nom')||'').trim(); if(!nom){ alert('Donnez un nom ou un numéro à la ruche.'); return; }
+  const aGps = f.get('latitude') !== '' && f.get('longitude') !== '';
+  const lat = aGps ? parseFloat(f.get('latitude')) : null, lon = aGps ? parseFloat(f.get('longitude')) : null;
+  const prec = f.get('precision_m') ? parseFloat(f.get('precision_m')) : null;
+  const tous = toutesMesRuches();
+  if(tous.some(r=>String(r.nom).trim().toLowerCase()===nom.toLowerCase()) &&
+     !confirm('Une ruche porte déjà le nom « '+nom+' ».\n\nEnregistrer quand même ?')) return;
+  if(!aGps && !confirm("Aucune position GPS n'a été prise.\n\nEnregistrer la ruche sans position ?")) return;
+  if(aGps){
+    const voisines = ruchesProches({id:'_nouvelle', latitude:lat, longitude:lon}, tous);
+    if(voisines.length){
+      const lignes = voisines.slice(0,4).map(v=>'• '+v.r.nom+' : à '+v.d.toFixed(1)+' m').join('\n');
+      if(!confirm("⚠ Ruche déjà enregistrée tout près :\n"+lignes+"\n\nLe GPS d'un téléphone est précis à quelques mètres seulement.\n\nOK = c'est bien une AUTRE ruche voisine.\nAnnuler = vérifier avant d'enregistrer.")) return;
+    }
+  }
+  const rec = {id:uid('ruche'), partenaire_id:state.monPartenaire.id, nom, latitude:lat, longitude:lon,
+    precision_m: prec!==null ? Math.round(prec*10)/10 : null, notes:f.get('notes')||'', capture_at:nowISO(), photo: window.__ruchePhoto || null};
+  try{ await filePut(rec); }
+  catch(e){ alert("Impossible d'enregistrer sur cet appareil : "+(e.message||e)); return; }
+  window.__ruchePhoto = null; window.__ruchePrecision = null;
+  await chargerFile();
+  toast(navigator.onLine ? 'Ruche enregistrée' : 'Ruche enregistrée sur le téléphone');
+  syncRuches();
+  render();
+}
+function bindTerrain(){
+  majStatutTerrain();
+  hydraterPhotos();
+  const btn = document.getElementById('btn-gps');
+  if(btn) btn.onclick = async ()=>{
+    const info = document.getElementById('gps-info');
+    btn.disabled = true; btn.textContent = 'Mesure en cours… ne bougez pas';
+    try{
+      const r = await captureGps((e, ms, max)=>{
+        info.textContent = 'Mesure '+Math.round(ms/1000)+' s / '+Math.round(max/1000)+' s — précision actuelle ± '+e.acc.toFixed(1)+' m ('+e.total+' mesures)';
+      });
+      const form = document.getElementById('form-mes-ruche');
+      form.latitude.value = r.lat.toFixed(7); form.longitude.value = r.lon.toFixed(7); form.precision_m.value = r.acc.toFixed(1);
+      const q = libelleQualite(r.acc);
+      info.innerHTML = '<span class="pill pill-'+q.c+'">'+q.t+'</span> ± '+r.acc.toFixed(1)+' m — '+r.lat.toFixed(6)+', '+r.lon.toFixed(6);
+      const voisines = ruchesProches({id:'_n', latitude:r.lat, longitude:r.lon}, toutesMesRuches());
+      if(voisines.length) info.innerHTML += '<br><span class="pill pill-warn">Proche de '+esc(voisines[0].r.nom)+' ('+voisines[0].d.toFixed(1)+' m)</span>';
+    }catch(e){ info.textContent = e.message || String(e); }
+    btn.disabled = false; btn.textContent = 'Refaire la mesure';
+  };
+  const ph = document.getElementById('ruche-photo');
+  if(ph) ph.onchange = async ()=>{
+    const f = ph.files && ph.files[0]; const prev = document.getElementById('ruche-photo-preview'); if(!f) return;
+    try{
+      window.__ruchePhoto = await compresserPhoto(f);
+      prev.src = URL.createObjectURL(window.__ruchePhoto); prev.style.display = 'block';
+    }catch(e){ alert('Photo illisible, réessayez.'); }
+  };
+  const form = document.getElementById('form-mes-ruche');
+  if(form) form.onsubmit = async e=>{ e.preventDefault(); await enregistrerRuche(form); };
+  document.querySelectorAll('[data-delete-attente]').forEach(b=>b.onclick=async ()=>{
+    if(!confirm('Supprimer cette ruche en attente ? Elle ne sera jamais envoyée.')) return;
+    await fileDel(b.dataset.deleteAttente); await chargerFile(); render();
+  });
 }
 
 async function handleAuthChange(){
   if(!sb) return;
   const {data:{session:s}} = await sb.auth.getSession();
-  session = s;
+  session = s || (!navigator.onLine ? sessionMemorisee() : null);
   sb.auth.onAuthStateChange(async (event, s2)=>{
-    session = s2;
+    session = s2 || ((!navigator.onLine && event!=='SIGNED_OUT') ? sessionMemorisee() : null);
+    if(event==='SIGNED_OUT'){ try{ localStorage.removeItem('apiservice_terrain'); }catch(e){} }
     if(!session) state.mesVideos = {};
     await loadCatalogue();
     if(session) await loadMesDonnees();
+    await chargerFile();
     render();
+    if(session && !session.horsLigne) syncRuches();
   });
   await loadCatalogue();
   if(session) await loadMesDonnees();
+  await chargerFile();
   render();
+  if(session && !session.horsLigne) syncRuches();
 }
 
 const HERO_ART = `
@@ -595,27 +880,42 @@ function renderPanier(){
 
 function renderMesRuches(){
   if(!state.monPartenaire) return `${pageHead('Espace partenaire','Mes ruches','')}<div class="wrap page"><p class="muted">Cet espace est réservé aux apiculteurs partenaires. Contactez APISERVICE MONDE si vous pensez devoir y avoir accès.</p></div>`;
+  const tous = toutesMesRuches();
   return `
-  ${pageHead('Espace partenaire','Mes ruches',esc(state.monPartenaire.nom)+' — géolocalisez vos ruches pour APISERVICE MONDE')}
+  ${pageHead('Espace partenaire','Mes ruches',esc(state.monPartenaire.nom)+' — position précise et photo de chaque ruche, même sans réseau')}
   <div class="wrap page">
+  <div class="card"><div id="terrain-statut"></div></div>
   <div class="card">
-    <div id="mes-ruches-map" style="height:320px;border-radius:8px;border:1px solid var(--border)"></div>
-  </div>
-  <div class="card">
-    <h2>Ajouter une ruche</h2>
+    <h2>Enregistrer une ruche</h2>
+    <p class="muted">Fonctionne sans connexion : la ruche reste sur votre téléphone et part toute seule dès que le réseau revient.</p>
     <form id="form-mes-ruche">
-      <label>Nom / identifiant<input type="text" name="nom" placeholder="Ex : Rucher Nord 1" required></label>
-      <label>Latitude<input type="number" name="latitude" step="0.000001" placeholder="Ex : 9.3372"></label>
-      <label>Longitude<input type="number" name="longitude" step="0.000001" placeholder="Ex : 2.6303"></label>
-      <button type="button" class="btn" id="btn-use-location-client" style="margin-bottom:12px">Utiliser ma position actuelle</button>
+      <label>Nom ou numéro de la ruche<input type="text" name="nom" placeholder="Ex : Rucher Nord – Ruche 03" required></label>
+      <div class="gps-box">
+        <button type="button" class="btn" id="btn-gps">Prendre la position précise</button>
+        <div id="gps-info" class="muted" style="margin-top:8px">Placez-vous à côté de la ruche, à découvert, puis touchez le bouton et ne bougez pas pendant la mesure (jusqu'à 25 s).</div>
+        <input type="hidden" name="latitude"><input type="hidden" name="longitude"><input type="hidden" name="precision_m">
+      </div>
+      <label>Photo de la ruche<input type="file" id="ruche-photo" accept="image/*" capture="environment"></label>
+      <img id="ruche-photo-preview" alt="" style="display:none;max-width:200px;border-radius:8px;margin:0 0 12px">
       <label>Notes<input type="text" name="notes" placeholder="Optionnel"></label>
-      <button class="btn btn-primary btn-block" type="submit">Ajouter la ruche</button>
+      <button class="btn btn-primary btn-block" type="submit">Enregistrer la ruche</button>
     </form>
   </div>
   <div class="card">
-    <h2>Mes ruches enregistrées</h2>
-    <table><tr><th>Nom</th><th>Coordonnées</th><th>Notes</th><th></th></tr>
-    ${state.mesRuches.map(r=>`<tr><td>${esc(r.nom)}</td><td class="muted">${r.latitude&&r.longitude?esc(r.latitude)+', '+esc(r.longitude):'Non localisée'}</td><td class="muted">${esc(r.notes||'')}</td><td><button class="btn btn-sm" data-delete-ma-ruche="${esc(r.id)}">Supprimer</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucune ruche enregistrée.</td></tr>'}
+    <div id="mes-ruches-map" style="height:320px;border-radius:8px;border:1px solid var(--border)"></div>
+    <p class="muted" style="margin-top:8px">Le cercle autour d'une ruche montre la précision de la mesure. La carte demande du réseau ; l'enregistrement, non.</p>
+  </div>
+  <div class="card">
+    <h2>Mes ruches</h2>
+    <table><tr><th>Photo</th><th>Nom</th><th>Position</th><th>Notes</th><th></th></tr>
+    ${tous.map(r=>{
+      const pr = ruchesProches(r, tous)[0];
+      const pos = aPosition(r) ? esc((+r.latitude).toFixed(6))+', '+esc((+r.longitude).toFixed(6))+(r.precision_m?' <span class="muted">± '+esc(r.precision_m)+' m</span>':'') : 'Non localisée';
+      return `<tr><td>${r._attente ? vignetteQueue(r) : vignetteSynchro(r)}</td>
+        <td>${esc(r.nom)}${r._attente?' <span class="pill pill-warn">En attente d\'envoi</span>':''}${pr?'<br><span class="pill pill-warn">à '+pr.d.toFixed(1)+' m de '+esc(pr.r.nom)+'</span>':''}</td>
+        <td class="muted">${pos}</td><td class="muted">${esc(r.notes||'')}</td>
+        <td>${r._attente ? `<button class="btn btn-sm" data-delete-attente="${esc(r.id)}">Supprimer</button>` : `<button class="btn btn-sm" data-delete-ma-ruche="${esc(r.id)}">Supprimer</button>`}</td></tr>`;
+    }).join('') || '<tr><td colspan="5" class="muted">Aucune ruche enregistrée.</td></tr>'}
     </table>
   </div>
   </div>`;
@@ -790,48 +1090,29 @@ function bindHandlers(){
 
   const mesRuchesMapEl = document.getElementById('mes-ruches-map');
   if(mesRuchesMapEl && window.L){
-    const located = state.mesRuches.filter(r=>r.latitude && r.longitude);
-    const center = located.length ? [located[0].latitude, located[0].longitude] : [9.3077, 2.3158];
-    const map = L.map('mes-ruches-map').setView(center, located.length ? 10 : 7);
+    const located = toutesMesRuches().filter(aPosition);
+    const center = located.length ? [+located[0].latitude, +located[0].longitude] : [9.3077, 2.3158];
+    const map = L.map('mes-ruches-map').setView(center, located.length ? 17 : 7);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap contributors', maxZoom: 18
+      attribution: '&copy; OpenStreetMap contributors', maxZoom: 19
     }).addTo(map);
     located.forEach(r=>{
-      L.marker([r.latitude, r.longitude]).addTo(map).bindPopup(`<strong>${esc(r.nom)}</strong>${r.notes?'<br>'+esc(r.notes):''}`);
+      if(r.precision_m) L.circle([+r.latitude, +r.longitude], {radius:+r.precision_m, color:'#E9A92B', weight:1, fillOpacity:.12}).addTo(map);
+      L.marker([+r.latitude, +r.longitude]).addTo(map).bindPopup(`<strong>${esc(r.nom)}</strong>${r.precision_m?'<br>± '+esc(r.precision_m)+' m':''}${r.notes?'<br>'+esc(r.notes):''}`);
     });
+    if(located.length>1) map.fitBounds(L.latLngBounds(located.map(r=>[+r.latitude,+r.longitude])).pad(.3), {maxZoom:19});
     setTimeout(()=>map.invalidateSize(), 100);
   }
-  const fMaRuche = document.getElementById('form-mes-ruche');
-  if(fMaRuche) fMaRuche.onsubmit = async e=>{
-    e.preventDefault();
-    const f = new FormData(fMaRuche);
-    const row = {id:uid('ruche'), partenaire_id:state.monPartenaire.id, nom:f.get('nom'),
-      latitude:f.get('latitude')?parseFloat(f.get('latitude')):null, longitude:f.get('longitude')?parseFloat(f.get('longitude')):null,
-      notes:f.get('notes')||'', created_at:nowISO()};
-    const {error} = await sb.from('ruches').insert(row);
-    if(error){ alert('Erreur : '+error.message); return; }
-    state.mesRuches.push(row); fMaRuche.reset(); render();
-  };
-  const btnUseLocClient = document.getElementById('btn-use-location-client');
-  if(btnUseLocClient) btnUseLocClient.onclick = ()=>{
-    if(!navigator.geolocation){ alert('Géolocalisation non disponible sur cet appareil.'); return; }
-    btnUseLocClient.textContent = 'Localisation en cours…';
-    navigator.geolocation.getCurrentPosition(
-      pos=>{
-        document.querySelector('#form-mes-ruche [name="latitude"]').value = pos.coords.latitude.toFixed(6);
-        document.querySelector('#form-mes-ruche [name="longitude"]').value = pos.coords.longitude.toFixed(6);
-        btnUseLocClient.textContent = 'Utiliser ma position actuelle';
-      },
-      err=>{ alert("Impossible d'obtenir la position : "+err.message); btnUseLocClient.textContent = 'Utiliser ma position actuelle'; }
-    );
-  };
   document.querySelectorAll('[data-delete-ma-ruche]').forEach(btn=>btn.onclick=async ()=>{
     if(!confirm('Supprimer cette ruche ?')) return;
+    const r0 = state.mesRuches.find(x=>x.id===btn.dataset.deleteMaRuche);
     const {error} = await sb.from('ruches').delete().eq('id', btn.dataset.deleteMaRuche);
     if(error){ alert('Erreur : '+error.message); return; }
+    if(r0 && r0.photo_path){ try{ await sb.storage.from(RUCHE_BUCKET).remove([r0.photo_path]); }catch(e){} }
     state.mesRuches = state.mesRuches.filter(x=>x.id!==btn.dataset.deleteMaRuche);
-    render();
+    ecrireCacheTerrain(); render();
   });
+  bindTerrain();
 
   const fCheckout = document.getElementById('form-checkout');
   if(fCheckout) fCheckout.onsubmit = async e=>{
